@@ -2,3 +2,15 @@
 /imserver
 /imserver.exe
 .env
+/.im-flow/
+
+# Pinned upstream skills installed by scripts/init-skills.sh; keep im-* tracked.
+/.agents/skills/grilling/
+/.agents/skills/codebase-design/
+/.agents/skills/tdd/
+/.agents/skills/diagnosing-bugs/
+/.agents/skills/golang-code-style/
+/.agents/skills/golang-error-handling/
+/.agents/skills/golang-context/
+/.agents/skills/golang-concurrency/
+/.agents/skills/golang-testing/

@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+set -euo pipefail
+shopt -s nullglob
+export LC_ALL=C
+
+version=2
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+
+# Each route owns its ordered stages; checkpoints pin the route for the run.
+stages_for() {
+  case $1 in
+    feature) echo 'requirements design detailed-design implement verify review deliver observe optimize close' ;;
+    change)  echo 'assess implement verify deliver close' ;;
+    bugfix)  echo 'reproduce implement verify deliver close' ;;
+    *) return 1 ;;
+  esac
+}
+
+load_route() {
+  local route
+  route=$(stages_for "$kind") || die 'unknown workflow type (use feature, change or bugfix)'
+  IFS=' ' read -r -a stages <<< "$route"
+}
+
+usage() {
+  cat <<'EOF'
+Usage: bash scripts/im-flow <command> <run-id> [arguments]
+  start   <run-id> <feature|change|bugfix>
+  status  <run-id>
+  advance <run-id> <current-stage> <evidence-file>
+  rework  <run-id> <earlier-stage-in-this-workflow> <evidence-file>
+  block   <run-id> <evidence-file>
+  resume  <run-id> <evidence-file>
+EOF
+}
+
+die() { printf 'im-flow: %s\n' "$*" >&2; exit 1; }
+
+if [[ ${1:-} == --help || ${1:-} == -h ]]; then usage; exit 0; fi
+(( $# >= 2 )) || { usage >&2; exit 1; }
+command=$1
+id=$2
+[[ $id =~ ^[a-z0-9][a-z0-9-]{0,63}$ ]] || die 'invalid run id (use lowercase letters, digits and hyphens)'
+run="$root/.im-flow/runs/$id"
+case "$command:$#" in
+  start:3|status:2|advance:4|rework:4|block:3|resume:3) ;;
+  *) usage >&2; exit 1 ;;
+esac
+
+# Store the evidence and the resulting state in one file. Publishing it by rename
+# makes the preceding checkpoint usable if the write is interrupted.
+lock_run() {
+  mkdir -- "$run/.lock" 2>/dev/null || die 'run locked; check for another writer before any manual recovery'
+  pending=''
+  trap 'if [[ -n $pending ]]; then rm -f -- "$pending"; fi; rmdir -- "$run/.lock"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+}
+
+checkpoint() {
+  local destination head
+  head=$(git -C "$root" rev-parse --verify HEAD)
+  printf -v destination '%s/%04d.md' "$run" "$count"
+  (( count <= 9999 )) || die 'checkpoint limit reached'
+  pending=$(mktemp "$run/.checkpoint.XXXXXX")
+  {
+    printf 'workflow: %s\nstage: %s\nstatus: %s\naction: %s\nhead: %s\ntime: %s\ntype: %s\n\n' \
+      "$version" "$next_stage" "$next_status" "$command" "$head" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$kind"
+    if [[ -n $evidence ]]; then cat -- "$evidence"; fi
+  } > "$pending"
+  mv -- "$pending" "$destination"
+  pending=''
+  printf '%s: %s (%s)\ncheckpoint: %s\n' "$id" "$next_stage" "$next_status" "$destination"
+}
+
+if [[ $command == start ]]; then
+  kind=$3
+  load_route
+  git -C "$root" rev-parse --verify HEAD >/dev/null || die 'start from a repository with a base commit'
+  mkdir -p -- "$root/.im-flow/runs"
+  mkdir -- "$run" 2>/dev/null || die 'run already exists (or cannot be created)'
+  lock_run
+  count=0 next_stage=${stages[0]} next_status=active evidence=''
+  checkpoint
+  exit 0
+fi
+
+[[ -d $run ]] || die 'unknown run id'
+if [[ $command != status ]]; then lock_run; fi
+records=("$run"/[0-9][0-9][0-9][0-9].md)
+count=${#records[@]}
+(( count > 0 )) || die 'run has no complete checkpoint; use a fresh run id'
+last=${records[$((count - 1))]}
+IFS= read -r recorded_version < "$last"
+[[ $recorded_version == "workflow: $version" ]] || die 'workflow version mismatch; resume with the original workflow or start a new run'
+stage=$(sed -n '2s/^stage: //p' "$last")
+state=$(sed -n '3s/^status: //p' "$last")
+kind=$(sed -n '7s/^type: //p' "$last")
+load_route
+
+if [[ $command == status ]]; then
+  printf '%s\n' "$id"
+  sed -n '1,7p' "$last"
+  printf 'checkpoint: %s\n' "$last"
+  exit 0
+fi
+[[ $stage != done ]] || die 'a completed run is read-only'
+
+index=0
+while (( index < ${#stages[@]} )) && [[ ${stages[index]} != "$stage" ]]; do
+  index=$((index + 1))
+done
+(( index < ${#stages[@]} )) || die "unknown stage for $kind: $stage"
+
+if [[ $command == advance || $command == rework ]]; then evidence=$4; else evidence=$3; fi
+[[ -f $evidence && -s $evidence ]] && grep -q '[^[:space:]]' -- "$evidence" || die 'a nonempty evidence file is required'
+next_stage=$stage next_status=$state
+
+case $command in
+  advance)
+    [[ $state == active ]] || die 'resume the blocked run before advancing'
+    [[ $stage == "$3" ]] || die "current stage is $stage, not $3"
+    case $stage in
+      detailed-design|reproduce|verify|review|deliver|observe|optimize)
+        IFS= read -r verdict < "$evidence" || true
+        [[ ${verdict%$'\r'} == 'Verdict: pass' ]] || die 'gate requires Verdict: pass on the first line; otherwise rework or block' ;;
+    esac
+    if (( index + 1 == ${#stages[@]} )); then
+      next_stage=done next_status=complete
+    else
+      next_stage=${stages[index + 1]}
+    fi ;;
+  rework)
+    [[ $state == active ]] || die 'resume the blocked run before rework'
+    for (( earlier=0; earlier < index; earlier++ )); do
+      if [[ ${stages[earlier]} == "$3" ]]; then
+        next_stage=$3
+        break
+      fi
+    done
+    [[ $next_stage != "$stage" ]] || die "rework from $stage to $3 is not allowed" ;;
+  block)
+    [[ $state == active ]] || die 'run is already blocked'
+    next_status=blocked ;;
+  resume)
+    [[ $state == blocked ]] || die 'run is not blocked'
+    next_status=active ;;
+esac
+
+checkpoint
