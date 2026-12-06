@@ -2,7 +2,7 @@
 
 以即时通讯为场景的 Go 服务端实践项目。客户端计划采用轻量 Vue，重点学习 Go 并发与网络编程、IM 消息投递、Coding Agent 协作、运行时 AI 诊断和 Kubernetes 发布。
 
-**当前仅有 Go 命令骨架和 Coding Agent 仓内准备文档。** 命令打印状态后退出，不监听端口、不处理消息。下列聊天、诊断和部署能力均为计划，不是已实现功能。
+**当前已实现最小在线单聊**：固定演示身份可以发送文本，在线参与者通过 WebSocket 接收消息，第三人不能发送或订阅。Vue、历史补拉、群聊、运行时诊断和部署仍在计划中。
 
 - [完整实践路线图](ROADMAP.md)：各阶段的设计取舍、实现步骤与验收条件。
 - [IM 术语表](GLOSSARY.md)：区分会话、连接、提交确认和投递尝试。
@@ -13,15 +13,32 @@
 在本仓根目录运行（需要 Go 1.26 或更新版本）：
 
 ```sh
-go run ./cmd/imserver
 go build ./...
 go test ./...
+go test -race ./...
 go vet ./...
 ```
 
-首条命令应输出 `go-im: scaffold only; no server started`。当前没有业务测试。`go.mod` 目前仍使用占位名 `example.com/go-im`；路线图安排在首个开发变更中切换模块路径。
+`-race` 需要启用 CGO 和与平台兼容的 C 编译器。独立 HTTP/WS 客户端的端到端用例可用 `go test ./internal/directchat -run '^TestOnlineDirectChat$' -count=20` 重跑。
 
-## 目标场景（尚未实现）
+### 启动本地单聊演示
+
+```sh
+go run ./cmd/imserver
+```
+
+服务仅监听 `127.0.0.1:8080`。先用支持自定义请求头的 WebSocket 客户端连 `ws://127.0.0.1:8080/conversations/alice-bob/events`，设置 `Authorization: Bearer demo-bob`。保持连接，在另一个终端发送：
+
+```sh
+curl -i http://127.0.0.1:8080/conversations/alice-bob/messages \
+  -H 'Authorization: Bearer demo-alice' \
+  -H 'Content-Type: application/json' \
+  --data '{"text":"hello Bob"}'
+```
+
+HTTP 返回 `201` 和消息 ID；Bob 的连接应收到相同 ID。改用 `demo-carol` 发送或订阅均返回 `403`。这些 token 是固定公开演示值，不能用于正式部署；退出进程后内存消息丢失。详见[单聊验收契约](docs/direct-chat.md)。
+
+## 目标场景
 
 | 场景 | 访问边界 | 消息与投递目标 |
 |---|---|---|
@@ -31,7 +48,7 @@ go vet ./...
 
 ## 初始架构方向
 
-先做**单 Go 模块、单进程、纯文本消息**。`cmd/imserver` 只负责进程入口；等首条业务链路落地，再把私有代码放入 `internal/`。连接和传输层不决定会话权限与历史策略；单聊和工作群共用持久消息路径，直播群使用在线广播策略，不为三个场景各搭一套服务。
+先做**单 Go 模块、单进程、纯文本消息**。`cmd/imserver` 负责启动与停机，首条单聊链路在 `internal/directchat/`。连接和传输层不决定会话权限与历史策略；单聊和工作群共用持久消息路径，直播群使用在线广播策略，不为三个场景各搭一套服务。
 
 首版计划用 HTTP 发送消息和补拉历史、用 WebSocket 推送；Vue 只做演示身份、会话切换、发收消息和连接状态。**服务端提交确认不等于接收方收到，更不等于已读。** 持久会话的推送用于加速展示，缺失消息靠补拉恢复；直播群优先向在线订阅者广播。
 
@@ -55,7 +72,7 @@ go vet ./...
 
 **开发入口：** 新 checkout 先运行 `bash scripts/init-skills.sh` 安装项目固定的 [通用与 Go Skills](docs/agent-skills.md)，再用 `/im-workflow` 选择完整新功能、功能微调或缺陷修复。用 `bash scripts/test-im-flow.sh` 自检阶段流转；外部实践的取舍和复查条件见[实践登记册](docs/practice-register.md)。
 
-**下一步：用工作流推进 M0 + M1 的最小单聊。** 先验收 Alice 发送、Bob 在另一客户端收到同一条消息、第三人不能访问，再补断线恢复。首个切片不引入 PostgreSQL、运行时 MCP 或 Kubernetes。
+**下一步：继续 M1。** 最小在线单聊之后，补会话历史、断线恢复与幂等重试，再接轻量 Vue 客户端。
 
 **最终验收**：三个可重复运行的演示，分别覆盖三种聊天场景、Kubernetes 发布与回滚、基于证据的诊断与获批后的限流调整。
 

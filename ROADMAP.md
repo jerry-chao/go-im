@@ -1,6 +1,6 @@
 # go-im：实践路线图
 
-**路线：先搭 Coding Agent 工作流，再验证消息投递；能部署和定位故障以后，才让运行时 Agent 申请改变策略。** 当前业务仍只有 Go 命令骨架。每个里程碑都要留下可重复执行的验证，而不只是代码或演示录像。
+**路线：先搭 Coding Agent 工作流，再验证消息投递；能部署和定位故障以后，才让运行时 Agent 申请改变策略。** 当前已实现最小在线单聊；M1 的历史补拉、幂等和 Vue 尚未完成。每个里程碑都要留下可重复执行的验证，而不只是代码或演示录像。
 
 ## 目标与取舍
 
@@ -44,6 +44,7 @@
 
 ### M1 · 内存单聊端到端
 
+- **已实现首个切片**：[最小在线单聊](docs/direct-chat.md)用 HTTP/WS 独立客户端验证提交确认、接收和越权拒绝；固定身份只用于本机演示。
 - 先交付两位演示用户：Go HTTP 发送/历史查询、WebSocket 推送、Vue 双窗口验证；测试身份由服务端固定数据签发，不允许客户端任意指定发送者。只在本地跑，不冒充可公网使用的认证方案。
 - **Go 练习**：用值与指针表达消息和状态；`slice` 复制、`map` 并发读写、`interface`、`errors.Is`、`context` 取消；用 `httptest` 从 HTTP 接口跑成功和失败路径。每条连接明确读写所有权和退出路径，配合有界队列及 `-race`。
 - **过关**：第三人不能读写；Bob 离线后可在同一进程内补拉；重复提交不生成第二条；主动关闭或取消测试不留下挂起任务。不要求进程重启后恢复。
@@ -104,6 +105,6 @@
 
 最终交付三个脚本化演示：**聊天**（三场景及各自的失败语义）、**发布**（配置/密钥轮换、跨 Pod、滚动、灰度与回滚）、**诊断与调整**（注入故障、探测、trace、只读定位、获批后的限流调整与回滚）。每个演示要有前置条件、环境限制、输入、预期、实际结果和清理步骤。文档上能从失败报告链接到相关证据；初始性能阈值从 M3/M4 的实际基线制定，不写未测的 SLO。
 
-**P0 完成自检后，下一次用真实工作流推进 M0 + M1 的最小单聊**：工作群可见规则等不阻塞单聊的决策可留待对应阶段；提交首条“两个身份、发一条消息、跨窗口收到、第三人不可访问”的端到端场景，再加断线补拉。不要把 Vue 脚手架、MCP、K8s 和数据库塞进同一个首个变更。
+**M1 的下一步是历史补拉和幂等**：沿用单聊授权规则，先用集成场景验证同一进程内重连能补齐消息、重试只提交一次，再接轻量 Vue。工作群、MCP、K8s 和数据库仍留待对应阶段。
 
 参考：[Go 内存模型](https://go.dev/ref/mem)、[Go 诊断工具](https://go.dev/doc/diagnostics)、[OpenTelemetry 上下文传播](https://opentelemetry.io/docs/concepts/context-propagation/)、[MCP 工具规范](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)、[Kubernetes ConfigMap](https://kubernetes.io/docs/concepts/configuration/configmap/)、[Secret 最佳实践](https://kubernetes.io/docs/concepts/security/secrets-good-practices/)、[Deployment 滚动升级](https://kubernetes.io/docs/tasks/run-application/update-deployment-rolling/)。IM 开源参照见 [README](README.md#参考来源)。
